@@ -115,7 +115,7 @@ ARC = AR - RR                   # RR Contact
 DLRR = (WR & GC).holes.sized(2.0) # RR device recognition - No GC contacts
 #
 # ----- ------ ----- ----- ------ ----- ----- ------ ----- 
-# Saliside Gate Resistance
+# Salicide Gate Resistance
 #
 RSC = GR - RS                   # RS Contact
 #

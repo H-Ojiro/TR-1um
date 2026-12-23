@@ -19,8 +19,8 @@ AP    = input(3,   1).not(MASK + SCRB)    # Acitive = inverse LOCOS
 AN    = input(3,   2).not(MASK + SCRB)    # Acitive = inverse LOCOS 
 AR    = input(3,   3).not(MASK + SCRB)    # Acitive = inverse LOCOS 
 AC    = input(3,   4).not(MASK + SCRB)    # Acitive = inverse LOCOS 
-GC    = input(8,   1).not(MASK + SCRB)    # Salisaide for Gate
-GR    = input(8,   2).not(MASK + SCRB)    # Salisaide for Resistor
+GC    = input(8,   1).not(MASK + SCRB)    # Salicide for Gate
+GR    = input(8,   2).not(MASK + SCRB)    # Salicide for Resistor
 CO    = input(11,  0).not(MASK + SCRB)    # Contact
 M1    = input(13,  0).not(MASK + SCRB)    # Metal-1
 M1S   = input(13,  0).not(MASK).and(SCRB) # Metal-1 scribe
