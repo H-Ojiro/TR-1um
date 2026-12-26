@@ -1,0 +1,324 @@
+# TR-1um Antenna Ratio Rules (GF180MCU-style)
+# ----- ------ ----- ----- ------ ----- ----- ------ -----
+# Follows the GF180MCU antenna methodology (DRM 08 / ANT.16 thin gate formula)
+# Adapted for OpenSUSI TR-1um 1um CMOS Technology
+# LICENSE: Apache License Version 2.0, January 2004,
+#          http://www.apache.org/licenses/
+# ----- ------ ----- ----- ------ ----- ----- ------ -----
+
+# --------------------------------------------------------
+# Standalone execution support
+# --------------------------------------------------------
+begin
+  layout
+rescue
+  if $input
+    if $top_cell
+      source($input, $top_cell)
+    else
+      source($input)
+    end
+  end
+  report("TR-1um Antenna DRC", $report || "antenna.lyrdb")
+end
+
+# --------------------------------------------------------
+# 1. Antenna Criteria (Preliminary values defined by variables)
+# --------------------------------------------------------
+ant1_limit          = defined?($ant1_limit)          ? $ant1_limit.to_f          : 200.0 # ANT.1: Poly(Salicide) perimeter area ratio <= 200
+ant2_limit          = defined?($ant2_limit)          ? $ant2_limit.to_f          : 400.0 # ANT.2: Metal1 perimeter area ratio <= 400
+ant3_limit          = defined?($ant3_limit)          ? $ant3_limit.to_f          : 400.0 # ANT.3: Metal2 perimeter area ratio <= 400
+ant8_limit          = defined?($ant8_limit)          ? $ant8_limit.to_f          : 10.0  # ANT.8: Contact area ratio <= 10
+ant9_limit          = defined?($ant9_limit)          ? $ant9_limit.to_f          : 20.0  # ANT.9: Via1 area ratio <= 20
+ant16_mf            = defined?($ant16_mf)            ? $ant16_mf.to_f            : 2.0   # ANT.16: Thin gate formula Multiplying Factor (MF=2)
+ant_poly_thickness  = defined?($ant_poly_thickness)  ? $ant_poly_thickness.to_f  : 0.2   # Poly thickness (um) for perimeter area
+ant_m1_thickness    = defined?($ant_m1_thickness)    ? $ant_m1_thickness.to_f    : 0.54  # Metal1 thickness (um) for perimeter area
+ant_m2_thickness    = defined?($ant_m2_thickness)    ? $ant_m2_thickness.to_f    : 0.54  # Metal2 thickness (um) for perimeter area
+
+# --------------------------------------------------------
+# 2. Input Layers (Re-defined from GDS input; not from 00_Layers.drc)
+# --------------------------------------------------------
+ant_mask = input(63, 0)
+ant_ap   = input(3,   1).not(ant_mask)  # Active P+ (PMOS channel / P-diode / P-tap)
+ant_an   = input(3,   2).not(ant_mask)  # Active N+ (NMOS channel / N-diode / N-tap)
+ant_ac   = input(3,   4).not(ant_mask)  # Active Capacitor (CSIO)
+ant_gc   = input(8,   1).not(ant_mask)  # Salicide Gate Poly
+ant_gr   = input(8,   2).not(ant_mask)  # Salicide Resistor Poly
+ant_co   = input(11,  0).not(ant_mask)  # Contact
+ant_m1   = input(13,  0).not(ant_mask)  # Metal-1
+ant_v1   = input(19,  0).not(ant_mask)  # Via-1 (TC)
+ant_m2   = input(20,  0).not(ant_mask)  # Metal-2
+ant_pad  = input(14,  0).not(ant_mask)  # PAD (14/0) for Note (5) exclusion
+ant_wn   = input(140, 0).not(ant_mask)  # N-well
+
+# --------------------------------------------------------
+# 3. Layer Derivations
+# --------------------------------------------------------
+# Poly layer excluding CSIO capacitors (Note 2)
+ant_poly = (ant_gc + ant_gr).merged - ant_ac
+
+# MOS Gate (channel area under gate poly over active diffusion)
+ant_gate = ant_poly & (ant_ap + ant_an)
+
+# Metal1 - Poly Contact (contact on gate/resistor poly)
+ant_co_poly = ant_co.interacting(ant_poly)
+
+# LOCOS Active Diffusion (all active diffusion outside gate channels: P-tap, N-tap, diodes, S/D)
+locos_diff = (ant_ap + ant_an) - ant_poly
+ntap       = (ant_an - ant_poly) & ant_wn  # N-well tap (N+ in N-well)
+nwell      = ant_wn
+
+# Contacts on LOCOS active diffusion
+co_diff = ant_co.interacting(locos_diff)
+co_ntap = ant_co.interacting(ntap)
+
+# --------------------------------------------------------
+# 4. Helpers for Antenna Check & Reporting (GF180MCU-style)
+# --------------------------------------------------------
+ant_violations = []
+
+def antenna_check_tr1um_perim(engine, gate, antenna_layer, thickness, limit, locos_diff, nwell, mf)
+  expression = 'var garea = area; var darea = area(diff) + area(nwell); ' \
+               'var per = perimeter(antenna_layer) * thickness; ' \
+               'var denom = garea + mf * darea; ' \
+               'var ar = denom > 0 ? per / denom : 0.0; ' \
+               "put('GATE_AREA', garea); put('DIFFUSION_AREA', darea); put('DIODES_AREA', darea); " \
+               "put('ANT_PERIMETER', per); put('RATIO', ar); put('MF', mf); put('LIMIT', limit); " \
+               'ar > limit ? copy(layer=0, merged=false) : skip'
+  variables = { 'thickness' => thickness, 'mf' => mf, 'limit' => limit }
+  engine.evaluate_nets(gate,
+                       { 'antenna_layer' => antenna_layer, 'diff' => locos_diff, 'nwell' => nwell },
+                       expression, variables)
+end
+
+def antenna_check_tr1um_area(engine, gate, antenna_layer, limit, locos_diff, nwell, mf)
+  expression = 'var garea = area; var darea = area(diff) + area(nwell); ' \
+               'var aarea = area(antenna_layer); ' \
+               'var denom = garea + mf * darea; ' \
+               'var ar = denom > 0 ? aarea / denom : 0.0; ' \
+               "put('GATE_AREA', garea); put('DIFFUSION_AREA', darea); put('DIODES_AREA', darea); " \
+               "put('ANT_AREA', aarea); put('RATIO', ar); put('MF', mf); put('LIMIT', limit); " \
+               'ar > limit ? copy(layer=0, merged=false) : skip'
+  variables = { 'mf' => mf, 'limit' => limit }
+  engine.evaluate_nets(gate,
+                       { 'antenna_layer' => antenna_layer, 'diff' => locos_diff, 'nwell' => nwell },
+                       expression, variables)
+end
+
+# Check for Metal2 with optional top_cell M2 label (49/0) exclusion per Note (5)
+def antenna_check_tr1um_m2_perim(engine, gate, antenna_layer, thickness, limit, locos_diff, nwell, m2_lbl, mf)
+  expression = 'var is_lbl = area(m2_lbl) > 0; ' \
+               'var garea = area; var darea = area(diff) + area(nwell); ' \
+               'var per = perimeter(antenna_layer) * thickness; ' \
+               'var denom = garea + mf * darea; ' \
+               'var ar = denom > 0 ? per / denom : 0.0; ' \
+               "put('GATE_AREA', garea); put('DIFFUSION_AREA', darea); put('DIODES_AREA', darea); " \
+               "put('ANT_PERIMETER', per); put('RATIO', ar); put('MF', mf); put('LIMIT', limit); " \
+               '(!is_lbl && ar > limit) ? copy(layer=0, merged=false) : skip'
+  variables = { 'thickness' => thickness, 'mf' => mf, 'limit' => limit }
+  engine.evaluate_nets(gate,
+                       { 'antenna_layer' => antenna_layer, 'diff' => locos_diff, 'nwell' => nwell, 'm2_lbl' => m2_lbl },
+                       expression, variables)
+end
+
+def record_antenna_violations(layer, rule_id, rule_desc, limit, metric_type, records, ant_wn)
+  dbu_scale = 1.dbu
+  layer.data.each do |poly|
+    ratio       = poly.property("RATIO")
+    gate_area   = poly.property("GATE_AREA")
+    diodes_area = poly.property("DIFFUSION_AREA") || poly.property("DIODES_AREA") || 0.0
+    mf          = poly.property("MF") || 2.0
+    eff_gate    = gate_area ? gate_area + mf * diodes_area : 0.0
+    metric_val  = poly.property(metric_type == :perimeter ? "ANT_PERIMETER" : "ANT_AREA")
+
+    bbox       = poly.bbox
+    bb_left    = bbox.left * dbu_scale
+    bb_bottom  = bbox.bottom * dbu_scale
+    bb_right   = bbox.right * dbu_scale
+    bb_top     = bbox.top * dbu_scale
+    center_x   = (bbox.left + bbox.right) * 0.5 * dbu_scale
+    center_y   = (bbox.bottom + bbox.top) * 0.5 * dbu_scale
+    shape_area = poly.area * dbu_scale * dbu_scale
+    is_pmos    = !(RBA::Region.new(poly) & ant_wn.data).is_empty?
+
+    pts = []
+    poly.each_point_hull do |pt|
+      pts << "(%.3f, %.3f)" % [pt.x * dbu_scale, pt.y * dbu_scale]
+    end
+
+    records << {
+      :rule_id     => rule_id,
+      :rule_desc   => rule_desc,
+      :rule        => "#{rule_id}:#{rule_desc}",
+      :limit       => limit,
+      :ratio       => ratio,
+      :gate_area   => gate_area,
+      :diodes_area => diodes_area,
+      :eff_gate    => eff_gate,
+      :mf          => mf,
+      :metric_type => metric_type,
+      :metric_val  => metric_val,
+      :shape_area  => shape_area,
+      :is_pmos     => is_pmos,
+      :bbox_str    => "(%.3f, %.3f) to (%.3f, %.3f)" % [bb_left, bb_bottom, bb_right, bb_top],
+      :center_str  => "(%.3f, %.3f)" % [center_x, center_y],
+      :poly_str    => pts.join(", ")
+    }
+  end
+end
+
+# --------------------------------------------------------
+# 5. Process Step Execution (ANT.1, ANT.8, ANT.2, ANT.9, ANT.3)
+# --------------------------------------------------------
+
+# ========================================================
+# Step 1: Poly(Salicide) pattern (Rule ANT.1)
+# ========================================================
+connect(ant_gate, ant_poly)
+
+rule1_desc = "Poly(Salicide) - MOS Gate ratio <= #{ant1_limit.to_i}"
+expr_ant1  = 'var garea = area; var per = perimeter(antenna_layer) * thickness; ' \
+             'var ar = garea > 0 ? per / garea : 0.0; ' \
+             "put('GATE_AREA', garea); put('DIFFUSION_AREA', 0.0); put('DIODES_AREA', 0.0); put('ANT_PERIMETER', per); " \
+             "put('RATIO', ar); put('MF', mf); put('LIMIT', limit); " \
+             'ar > limit ? copy(layer=0, merged=false) : skip'
+viol_ant1  = evaluate_nets(ant_gate, { 'antenna_layer' => ant_poly }, expr_ant1,
+                           { 'thickness' => ant_poly_thickness, 'limit' => ant1_limit, 'mf' => ant16_mf })
+viol_ant1.output("ANT.1:#{rule1_desc}")
+record_antenna_violations(viol_ant1, "ANT.1", rule1_desc, ant1_limit, :perimeter, ant_violations, ant_wn)
+
+# ========================================================
+# Step 2: Contact pattern (Rule ANT.8)
+# ========================================================
+connect(ant_poly, ant_co_poly)
+connect(co_diff, locos_diff)
+connect(co_ntap, nwell)
+
+rule8_desc = "Contact - MOS Gate ratio <= #{ant8_limit.to_i}"
+viol_ant8  = antenna_check_tr1um_area(self, ant_gate, ant_co_poly, ant8_limit,
+                                      locos_diff, nwell, ant16_mf)
+viol_ant8.output("ANT.8:#{rule8_desc}")
+record_antenna_violations(viol_ant8, "ANT.8", rule8_desc, ant8_limit, :area, ant_violations, ant_wn)
+
+# ========================================================
+# Step 3: Metal1 pattern (Rule ANT.2)
+# ========================================================
+connect(ant_co_poly, ant_m1)
+connect(co_diff, ant_m1)
+
+rule2_desc = "Metal1 - MOS Gate ratio <= #{ant2_limit.to_i}"
+viol_ant2  = antenna_check_tr1um_perim(self, ant_gate, ant_m1, ant_m1_thickness, ant2_limit,
+                                       locos_diff, nwell, ant16_mf)
+viol_ant2.output("ANT.2:#{rule2_desc}")
+record_antenna_violations(viol_ant2, "ANT.2", rule2_desc, ant2_limit, :perimeter, ant_violations, ant_wn)
+
+# ========================================================
+# Step 4: Via1 pattern (Rule ANT.9)
+# ========================================================
+connect(ant_m1, ant_v1)
+
+rule9_desc = "Via1 - MOS Gate ratio <= #{ant9_limit.to_i}"
+viol_ant9  = antenna_check_tr1um_area(self, ant_gate, ant_v1, ant9_limit,
+                                      locos_diff, nwell, ant16_mf)
+viol_ant9.output("ANT.9:#{rule9_desc}")
+record_antenna_violations(viol_ant9, "ANT.9", rule9_desc, ant9_limit, :area, ant_violations, ant_wn)
+
+# ========================================================
+# Step 5: Metal2 pattern (Rule ANT.3)
+# ========================================================
+connect(ant_v1, ant_m2)
+
+# Note (5): For Metal2, exclude nets attached by M2 label (49/0) only at top_cell level.
+# Activated via -rd exclude_m2_top_lbl=true (refer to 03_Electrical.drc: lines 45-59)
+exclude_m2_top_lbl = (defined?($exclude_m2_top_lbl) && $exclude_m2_top_lbl.to_s.downcase == "true") ||
+                     (defined?($m2_label_exclude) && $m2_label_exclude.to_s.downcase == "true") ||
+                     (defined?($ant_exclude_m2_lbl) && $ant_exclude_m2_lbl.to_s.downcase == "true")
+
+rule3_desc = "Metal2 - MOS Gate ratio <= #{ant3_limit.to_i}"
+
+if exclude_m2_top_lbl
+  # Select Top Cell & M2 Top Label (03_Electrical.drc lines 45-59)
+  ant_temp = input(80, 0)
+  ant_bulk = extent
+  ant_scrb = ant_temp.drc(switch(ant_temp.holes, (ant_bulk - ant_temp.holes + ant_temp), (ant_bulk - ant_bulk)))
+  topcell_name = layout.cell_name rescue ($top_cell || "TOP")
+  if ant_scrb.is_empty?
+    source_topcell = source.select("-*", "+#{topcell_name}")
+  else
+    source_topcell = source.select("-*")
+  end
+  m2lbl_top = source_topcell.labels(49, 0).texts(as_boxes) # Top M2 Label (49/0)
+  connect(ant_m2, m2lbl_top)
+
+  viol_ant3 = antenna_check_tr1um_m2_perim(self, ant_gate, ant_m2, ant_m2_thickness, ant3_limit,
+                                           locos_diff, nwell, m2lbl_top, ant16_mf)
+else
+  viol_ant3 = antenna_check_tr1um_perim(self, ant_gate, ant_m2, ant_m2_thickness, ant3_limit,
+                                        locos_diff, nwell, ant16_mf)
+end
+viol_ant3.output("ANT.3:#{rule3_desc}")
+record_antenna_violations(viol_ant3, "ANT.3", rule3_desc, ant3_limit, :perimeter, ant_violations, ant_wn)
+
+# --------------------------------------------------------
+# 6. Output Information Text File of Violated Antenna Rules (Note 4)
+# --------------------------------------------------------
+if defined?($antenna_txt) && !$antenna_txt.to_s.strip.empty?
+  ant_txt_file = $antenna_txt
+elsif defined?($report) && !$report.to_s.strip.empty?
+  report_dir   = File.dirname($report)
+  report_base  = File.basename($report, ".*")
+  ant_txt_file = File.join(report_dir, "#{report_base}_antenna.txt")
+elsif defined?($input) && !$input.to_s.strip.empty?
+  input_base   = File.basename($input, ".*")
+  ant_txt_file = "#{input_base}_antenna.txt"
+else
+  ant_txt_file = "antenna_report.txt"
+end
+
+layout_name = layout.cell_name rescue "unknown"
+
+File.open(ant_txt_file, "w") do |f|
+  f.puts "=" * 80
+  f.puts "TR-1um Antenna DRC Violation Report (GF180MCU Methodology)"
+  f.puts "Layout:  #{layout_name}"
+  f.puts "Date:    #{Time.now.strftime('%Y-%m-%d %H:%M:%S')}"
+  f.puts "Options: Top M2 Label Exclusion (-rd exclude_m2_top_lbl=true): #{exclude_m2_top_lbl ? 'ENABLED' : 'DISABLED'}"
+  f.puts "=" * 80
+  f.puts ""
+  if ant_violations.empty?
+    f.puts "No antenna ratio rule violations detected. (Clean)"
+  else
+    f.puts "Total Violated MOS Gate Shapes: #{ant_violations.size}"
+    f.puts ""
+
+    by_rule = ant_violations.group_by { |v| v[:rule] }
+    by_rule.each do |rule, list|
+      f.puts "-" * 80
+      f.puts "Rule: #{rule} (Violations: #{list.size})"
+      f.puts "-" * 80
+      list.each_with_index do |v, idx|
+        f.puts "  [#{idx + 1}] MOS Gate Coordinates (um):"
+        f.puts "      Bounding Box:               #{v[:bbox_str]}"
+        f.puts "      Center Point:               #{v[:center_str]}"
+        f.puts "      Polygon:                    #{v[:poly_str]}"
+        f.puts "      MOS Gate Type:              #{v[:is_pmos] ? 'PMOS' : 'NMOS'}"
+        f.puts "      MOS Gate Shape Area:        #{'%.4f' % v[:shape_area]} um^2"
+        f.puts "      Net Total Gate Area:        #{'%.4f' % v[:gate_area]} um^2"
+        f.puts "      Connected Diffusion Area:   #{'%.4f' % v[:diodes_area]} um^2 (LOCOS Active Diffusion)"
+        f.puts "      Effective Gate Area:        #{'%.4f' % v[:eff_gate]} um^2 (Gate Area + #{v[:mf].to_i} * Diffusion Area)"
+        if v[:metric_type] == :perimeter
+          f.puts "      Input Layer Perimeter Area: #{'%.4f' % v[:metric_val]} um^2 (Perimeter * Thickness)"
+        else
+          f.puts "      Input Layer Area:           #{'%.4f' % v[:metric_val]} um^2"
+        end
+        f.puts "      Extracted Antenna Value:    #{'%.4f' % v[:ratio]} (Threshold: <= #{v[:limit]})"
+        f.puts ""
+      end
+    end
+  end
+  f.puts "=" * 80
+  f.puts "End of Antenna Report"
+  f.puts "=" * 80
+end
+
+puts "Antenna report written to #{ant_txt_file}"
